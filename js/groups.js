@@ -102,19 +102,6 @@ async function refreshGroupEvenings(groupId) {
     groupsState.evenings = [];
     return;
   }
-
-  // Aggiorna anche il documento del gruppo per avere membri e nomi sempre freschi
-  const gSnap = await getDoc(doc(db, "groups", groupId));
-  if (gSnap.exists()) {
-    const updatedGroup = { id: gSnap.id, ...gSnap.data() };
-    const idx = groupsState.groups.findIndex((g) => g.id === groupId);
-    if (idx >= 0) {
-      groupsState.groups[idx] = updatedGroup;
-    } else {
-      groupsState.groups.push(updatedGroup);
-    }
-  }
-
   const snap = await getDocs(collection(db, "groups", groupId, "evenings"));
   groupsState.evenings = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
@@ -132,6 +119,7 @@ onAuthStateChanged(auth, async (user) => {
       if (groupsState.openedGroupId) {
         await refreshGroupEvenings(groupsState.openedGroupId);
       }
+      // Allinea subito l'eventuale serata in corso
       if (window.appState && window.appState.drinks.length > 0) {
         await GroupsSync.syncCurrentEvening(window.appState);
       }
@@ -207,6 +195,7 @@ export const GroupsSync = {
     if (!name) return null;
 
     let code = generateInviteCode();
+    // Evita collisioni rare sul codice invito
     for (let attempt = 0; attempt < 5; attempt++) {
       const q = query(collection(db, "groups"), where("inviteCode", "==", code));
       const existing = await getDocs(q);

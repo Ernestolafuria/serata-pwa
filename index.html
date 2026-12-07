@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#111318" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Tasso alcolemico</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <h1>Tasso alcolemico</h1>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="HOME" type="button">Bevande</button>
+        <button class="tab" data-tab="DATA" type="button">Grafico</button>
+        <button class="tab" data-tab="HISTORY" type="button">Storico</button>
+        <button class="tab" data-tab="PROFILE" type="button">Profilo</button>
+      </nav>
+    </header>
+
+    <main id="viewContainer" class="view-container"></main>
+  </div>
+
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div id="modalBox" class="modal-box" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <script src="./js/calculator.js"></script>
+  <script src="./js/catalog.js"></script>
+  <script src="./js/analysis.js"></script>
+  <script src="./js/storage.js"></script>
+  <script src="./js/chart.js"></script>
+  <script src="./js/app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>

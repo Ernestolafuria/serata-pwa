@@ -2,6 +2,8 @@ const KEYS = {
   PROFILE: "bac_pwa_profile_v1",
   EVENING_DRINKS: "bac_pwa_evening_drinks_v1",
   EVENING_STOMACH: "bac_pwa_evening_stomach_v1",
+  EVENING_SESSION_ID: "bac_pwa_evening_session_id_v1",
+  GROUP_SYNC_PREFS: "bac_pwa_group_sync_prefs_v1",
   CUSTOM_DRINKS: "bac_pwa_custom_drinks_v1",
   RECENT_DRINKS: "bac_pwa_recent_drinks_v1",
   HISTORY: "bac_pwa_history_v1"
@@ -63,6 +65,33 @@ const EveningStore = {
   },
   saveStomach(s) {
     localStorage.setItem(KEYS.EVENING_STOMACH, s);
+  },
+  getOrCreateSessionId() {
+    let id = localStorage.getItem(KEYS.EVENING_SESSION_ID);
+    if (!id) {
+      id = `srv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(KEYS.EVENING_SESSION_ID, id);
+    }
+    return id;
+  },
+  resetSessionId() {
+    localStorage.removeItem(KEYS.EVENING_SESSION_ID);
+  }
+};
+
+const GroupPrefsStore = {
+  loadAll() {
+    const obj = readJson(KEYS.GROUP_SYNC_PREFS, {});
+    return obj && typeof obj === "object" ? obj : {};
+  },
+  isSyncEnabled(groupId) {
+    const prefs = this.loadAll();
+    return prefs[groupId] !== false; // Attivo di default su ON
+  },
+  setSyncEnabled(groupId, enabled) {
+    const prefs = this.loadAll();
+    prefs[groupId] = Boolean(enabled);
+    writeJson(KEYS.GROUP_SYNC_PREFS, prefs);
   }
 };
 

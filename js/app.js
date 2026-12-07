@@ -77,6 +77,9 @@ const appState = {
 
   saveProfile() {
     ProfileStore.save(this.profileText);
+    if (window.GroupsSync && this.drinks.length > 0) {
+      window.GroupsSync.syncCurrentEvening(this);
+    }
   },
 
   setStomach(s) {
@@ -88,6 +91,12 @@ const appState = {
     const sorted = [...list].sort((a, b) => a.timeMillis - b.timeMillis);
     this.drinks = sorted;
     EveningStore.saveDrinks(sorted);
+    if (sorted.length > 0) {
+      EveningStore.getOrCreateSessionId();
+    }
+    if (window.GroupsSync) {
+      window.GroupsSync.syncCurrentEvening(this);
+    }
   },
 
   addDrink(drink) {
@@ -119,6 +128,7 @@ const appState = {
 
   clearDrinks() {
     this.commitDrinks([]);
+    EveningStore.resetSessionId();
   }
 };
 
@@ -145,10 +155,16 @@ function setTab(newTab) {
   appState.tab = newTab;
   if (newTab !== "HISTORY") appState.openedSessionId = null;
   if (newTab !== "PROFILE") appState.showInfo = false;
+  if (newTab !== "GROUPS" && window.GroupsSync) {
+    window.GroupsSync.closeGroup();
+  }
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === newTab);
   });
   renderApp();
+  if (newTab === "GROUPS" && window.GroupsSync && window.GroupsSync.getState().user) {
+    window.GroupsSync.reloadCurrent();
+  }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
@@ -162,11 +178,14 @@ function renderApp() {
   if (appState.tab === "HOME") renderHomeView();
   else if (appState.tab === "DATA") renderDataView();
   else if (appState.tab === "HISTORY") renderHistoryView();
+  else if (appState.tab === "GROUPS") renderGroupsView();
   else if (appState.tab === "PROFILE") {
     if (appState.showInfo) renderInfoView();
     else renderProfileView();
   }
 }
+
+window.renderApp = renderApp;
 
 function makeChipGroup(title, options, selectedId, getLabel, onSelect) {
   const wrap = document.createElement("div");
@@ -1037,7 +1056,464 @@ function renderSessionDetail(session) {
   viewContainer.appendChild(delBtn);
 }
 
-// -- 4. PROFILO & INFO --
+// -- 4. GRUPPI --
+function renderGroupsView() {
+  viewContainer.innerHTML = "";
+  const gs = window.GroupsSync ? window.GroupsSync.getState() : null;
+
+  if (!gs || !gs.ready) {
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `<p class="pre-text">Connessione ai gruppi in corso...</p>`;
+    viewContainer.appendChild(card);
+    return;
+  }
+
+  if (gs.error) {
+    const errCard = document.createElement("div");
+    errCard.className = "card";
+    errCard.innerHTML = `<p class="error-text">${gs.error}</p>`;
+    viewContainer.appendChild(errCard);
+  }
+
+  if (!gs.user) {
+    renderGroupsAuthCard();
+    return;
+  }
+
+  if (gs.openedGroupId) {
+    const group = gs.groups.find((g) => g.id === gs.openedGroupId);
+    if (group) {
+      renderGroupDetail(group, gs);
+      return;
+    }
+    window.GroupsSync.closeGroup();
+  }
+
+  // Card account + nickname
+  const accCard = document.createElement("div");
+  accCard.className = "card";
+  let nickVal = gs.nickname || "";
+  accCard.innerHTML = `
+    <h2 class="section-title">Account: ${gs.nickname || "Amico"}</h2>
+    <span class="muted">${gs.user.email || "Account Google"} · Invio automatico attivo a ogni drink sui gruppi con interruttore ON</span>
+  `;
+  accCard.appendChild(
+    makeField("Il tuo nome nel gruppo", "text", nickVal, null, "Es. Davide", (v) => {
+      nickVal = v;
+    })
+  );
+
+  const accRow = document.createElement("div");
+  accRow.className = "modal-actions";
+
+  const saveNickBtn = document.createElement("button");
+  saveNickBtn.type = "button";
+  saveNickBtn.className = "primary-action";
+  saveNickBtn.textContent = "Salva nome";
+  saveNickBtn.addEventListener("click", async () => {
+    await window.GroupsSync.updateNickname(nickVal);
+    renderGroupsView();
+  });
+
+  const outBtn = document.createElement("button");
+  outBtn.type = "button";
+  outBtn.textContent = "Esci";
+  outBtn.addEventListener("click", () => window.GroupsSync.logout());
+
+  accRow.append(saveNickBtn, outBtn);
+  accCard.appendChild(accRow);
+  viewContainer.appendChild(accCard);
+
+  // Azioni Crea / Unisciti
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "groups-actions-grid";
+
+  const createBtn = document.createElement("button");
+  createBtn.type = "button";
+  createBtn.className = "btn-primary";
+  createBtn.textContent = "Crea gruppo";
+  createBtn.addEventListener("click", openCreateGroupModal);
+
+  const joinBtn = document.createElement("button");
+  joinBtn.type = "button";
+  joinBtn.className = "btn-secondary";
+  joinBtn.textContent = "Entra con codice";
+  joinBtn.addEventListener("click", openJoinGroupModal);
+
+  actionsRow.append(createBtn, joinBtn);
+  viewContainer.appendChild(actionsRow);
+
+  if (gs.loading) {
+    const loadP = document.createElement("p");
+    loadP.className = "muted";
+    loadP.textContent = "Aggiornamento gruppi...";
+    viewContainer.appendChild(loadP);
+  }
+
+  if (gs.groups.length === 0) {
+    const emptyCard = document.createElement("div");
+    emptyCard.className = "card";
+    emptyCard.innerHTML = `<p class="pre-text">Non sei ancora in nessun gruppo.\nCrea un gruppo o inserisci il codice invito di un amico.</p>`;
+    viewContainer.appendChild(emptyCard);
+    return;
+  }
+
+  gs.groups.forEach((g) => {
+    const syncOn = GroupPrefsStore.isSyncEnabled(g.id);
+    const memberCount = Array.isArray(g.memberIds) ? g.memberIds.length : 1;
+
+    const card = document.createElement("div");
+    card.className = "card";
+
+    const topRow = document.createElement("div");
+    topRow.className = "group-card-top";
+    topRow.innerHTML = `
+      <div>
+        <div class="drink-item-title">${g.name}</div>
+        <div class="muted">Codice: <strong>${g.inviteCode}</strong> · ${memberCount} ${memberCount === 1 ? "membro" : "membri"}</div>
+      </div>
+    `;
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btn-link";
+    openBtn.textContent = "Statistiche →";
+    openBtn.addEventListener("click", () => window.GroupsSync.openGroup(g.id));
+    topRow.appendChild(openBtn);
+    card.appendChild(topRow);
+
+    const swRow = document.createElement("label");
+    swRow.className = "switch-row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = syncOn;
+    cb.addEventListener("change", (e) => {
+      GroupPrefsStore.setSyncEnabled(g.id, e.target.checked);
+      if (e.target.checked && appState.drinks.length > 0) {
+        window.GroupsSync.syncCurrentEvening(appState);
+      }
+      renderGroupsView();
+    });
+    const lbl = document.createElement("span");
+    lbl.textContent = syncOn ? "Invio automatico drink: ON" : "Invio automatico drink: OFF";
+    swRow.append(cb, lbl);
+    card.appendChild(swRow);
+
+    viewContainer.appendChild(card);
+  });
+}
+
+function renderGroupsAuthCard() {
+  let email = "";
+  let password = "";
+  let nickname = "";
+  let mode = "LOGIN"; // "LOGIN" | "REGISTER"
+
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = `
+    <h2 class="section-title">Accedi ai Gruppi</h2>
+    <p class="muted">Condividi automaticamente drink, picco massimo e spesa delle serate con i tuoi amici (gratuito su PWA e Android).</p>
+  `;
+
+  const googleBtn = document.createElement("button");
+  googleBtn.type = "button";
+  googleBtn.className = "btn-primary";
+  googleBtn.textContent = "Continua con Google";
+  googleBtn.addEventListener("click", () => window.GroupsSync.signInGoogle());
+  card.appendChild(googleBtn);
+
+  const formWrap = document.createElement("div");
+  formWrap.className = "auth-form";
+
+  function drawForm() {
+    formWrap.innerHTML = "";
+    if (mode === "REGISTER") {
+      formWrap.appendChild(
+        makeField("Nickname (visibile nel gruppo)", "text", nickname, null, "Es. Davide", (v) => {
+          nickname = v;
+        })
+      );
+    }
+    formWrap.appendChild(
+      makeField("Email", "email", email, null, "nome@esempio.it", (v) => {
+        email = v;
+      })
+    );
+    formWrap.appendChild(
+      makeField("Password", "password", password, null, "Almeno 6 caratteri", (v) => {
+        password = v;
+      })
+    );
+
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "btn-secondary";
+    submitBtn.textContent = mode === "LOGIN" ? "Accedi con Email" : "Registrati con Email";
+    submitBtn.addEventListener("click", () => {
+      if (mode === "LOGIN") {
+        window.GroupsSync.signInEmail(email, password);
+      } else {
+        window.GroupsSync.registerEmail(email, password, nickname);
+      }
+    });
+    formWrap.appendChild(submitBtn);
+
+    const toggleModeBtn = document.createElement("button");
+    toggleModeBtn.type = "button";
+    toggleModeBtn.className = "btn-link";
+    toggleModeBtn.textContent = mode === "LOGIN"
+      ? "Non hai un account? Registrati"
+      : "Hai già un account? Accedi";
+    toggleModeBtn.addEventListener("click", () => {
+      mode = mode === "LOGIN" ? "REGISTER" : "LOGIN";
+      drawForm();
+    });
+    formWrap.appendChild(toggleModeBtn);
+  }
+
+  drawForm();
+  card.appendChild(formWrap);
+  viewContainer.appendChild(card);
+}
+
+function renderGroupDetail(group, gs) {
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "btn-link";
+  backBtn.textContent = "← Tutti i gruppi";
+  backBtn.addEventListener("click", () => {
+    window.GroupsSync.closeGroup();
+    renderGroupsView();
+  });
+  viewContainer.appendChild(backBtn);
+
+  const infoCard = document.createElement("div");
+  infoCard.className = "card";
+  infoCard.innerHTML = `
+    <h2 class="section-title">${group.name}</h2>
+    <p class="muted">Codice invito da condividere: <strong>${group.inviteCode}</strong></p>
+  `;
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "btn-secondary";
+  refreshBtn.textContent = gs.loading ? "Aggiornamento..." : "Aggiorna dati";
+  refreshBtn.disabled = gs.loading;
+  refreshBtn.addEventListener("click", () => window.GroupsSync.reloadCurrent());
+  infoCard.appendChild(refreshBtn);
+  viewContainer.appendChild(infoCard);
+
+  const range = periodRange(gs.period, gs.offset);
+  const filtered = (gs.evenings || []).filter((ev) => {
+    const t = Number(ev.startMillis || ev.updatedAt || 0);
+    if (!range) return true;
+    return t >= range[0] && t < range[1];
+  });
+
+  const statsCard = document.createElement("div");
+  statsCard.className = "card";
+  statsCard.innerHTML = `<div class="section-title">Statistiche del gruppo</div>`;
+
+  const periods = [
+    { id: "MONTH", label: "Mese" },
+    { id: "YEAR", label: "Anno" },
+    { id: "TOTAL", label: "Totale" }
+  ];
+  statsCard.appendChild(
+    makeChipGroup("Periodo", periods, gs.period, (o) => o.label, (id) => {
+      gs.period = id;
+      gs.offset = 0;
+      renderGroupsView();
+    })
+  );
+
+  if (gs.period !== "TOTAL") {
+    const nav = document.createElement("div");
+    nav.className = "period-nav";
+    const prevBtn = document.createElement("button");
+    prevBtn.type = "button";
+    prevBtn.textContent = "‹";
+    prevBtn.addEventListener("click", () => {
+      gs.offset -= 1;
+      renderGroupsView();
+    });
+
+    const lbl = document.createElement("span");
+    lbl.className = "section-title";
+    lbl.textContent = periodLabel(gs.period, range);
+
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.textContent = "›";
+    nextBtn.disabled = gs.offset >= 0;
+    nextBtn.addEventListener("click", () => {
+      gs.offset += 1;
+      renderGroupsView();
+    });
+
+    nav.append(prevBtn, lbl, nextBtn);
+    statsCard.appendChild(nav);
+  }
+
+  const totalDrinks = filtered.reduce((acc, ev) => acc + Number(ev.drinkCount || 0), 0);
+  const totalSpend = filtered.reduce((acc, ev) => acc + Number(ev.totalCostEuro || 0), 0);
+  const peaks = filtered.map((ev) => Number(ev.peakPrudentGL || 0)).filter((v) => v > 0);
+  const maxPeakGL = peaks.length > 0 ? Math.max(...peaks) : null;
+
+  const summaryBox = document.createElement("div");
+  summaryBox.innerHTML = `
+    <p class="pre-text">Drink totali: <strong>${totalDrinks}</strong> · Serate: <strong>${filtered.length}</strong></p>
+    <p class="pre-text">Picco massimo (+${Constants.TOLERANCE_PERCENT.toFixed(0)}%): <strong>${maxPeakGL === null ? "–" : `${maxPeakGL.toFixed(2).replace(".", ",")} g/L`}</strong></p>
+    <p class="pre-text">Spesa complessiva: <strong>${Fmt.euro(totalSpend)}</strong></p>
+  `;
+  statsCard.appendChild(summaryBox);
+  viewContainer.appendChild(statsCard);
+
+  // Dettaglio per singolo membro nel periodo selezionato
+  const byMember = new Map();
+  if (group.memberNames && typeof group.memberNames === "object") {
+    Object.entries(group.memberNames).forEach(([uid, nick]) => {
+      byMember.set(uid, {
+        uid,
+        nickname: nick || "Amico",
+        drinks: 0,
+        spend: 0,
+        peakGL: 0,
+        evenings: 0
+      });
+    });
+  }
+
+  filtered.forEach((ev) => {
+    const uid = ev.userId || "unknown";
+    if (!byMember.has(uid)) {
+      byMember.set(uid, {
+        uid,
+        nickname: ev.nickname || "Amico",
+        drinks: 0,
+        spend: 0,
+        peakGL: 0,
+        evenings: 0
+      });
+    }
+    const m = byMember.get(uid);
+    if (ev.nickname) m.nickname = ev.nickname;
+    m.drinks += Number(ev.drinkCount || 0);
+    m.spend += Number(ev.totalCostEuro || 0);
+    m.peakGL = Math.max(m.peakGL, Number(ev.peakPrudentGL || 0));
+    m.evenings += 1;
+  });
+
+  const membersCard = document.createElement("div");
+  membersCard.className = "card";
+  membersCard.innerHTML = `<div class="section-title">Classifica e dettaglio membri</div>`;
+
+  const sortedMembers = [...byMember.values()].sort((a, b) => b.drinks - a.drinks);
+  if (sortedMembers.length === 0) {
+    membersCard.innerHTML += `<p class="muted">Nessun dato registrato in questo periodo.</p>`;
+  } else {
+    sortedMembers.forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "member-stat-row";
+      const peakStr = m.peakGL > 0 ? `${m.peakGL.toFixed(2).replace(".", ",")} g/L` : "–";
+      row.innerHTML = `
+        <div class="drink-item-title">${m.nickname}</div>
+        <div class="muted">${m.drinks} drink · ${m.evenings} ${m.evenings === 1 ? "serata" : "serate"} · picco ${peakStr} · ${Fmt.euro(m.spend)}</div>
+      `;
+      membersCard.appendChild(row);
+    });
+  }
+
+  viewContainer.appendChild(membersCard);
+}
+
+function openCreateGroupModal() {
+  openModal((box) => {
+    let name = "";
+    box.innerHTML = `<h3>Crea un nuovo gruppo</h3>`;
+    const errEl = document.createElement("p");
+    errEl.className = "error-text";
+
+    box.appendChild(
+      makeField("Nome del gruppo", "text", "", null, "Es. Banda del venerdì", (v) => {
+        name = v;
+        errEl.textContent = "";
+      })
+    );
+    box.appendChild(errEl);
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "Annulla";
+    cancelBtn.addEventListener("click", closeModal);
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "primary-action";
+    okBtn.textContent = "Crea";
+    okBtn.addEventListener("click", async () => {
+      if (!name.trim()) {
+        errEl.textContent = "Inserisci un nome per il gruppo.";
+        return;
+      }
+      okBtn.disabled = true;
+      await window.GroupsSync.createGroup(name.trim());
+      closeModal();
+      renderGroupsView();
+    });
+
+    actions.append(cancelBtn, okBtn);
+    box.appendChild(actions);
+  });
+}
+
+function openJoinGroupModal() {
+  openModal((box) => {
+    let code = "";
+    box.innerHTML = `<h3>Entra con codice invito</h3>`;
+    const errEl = document.createElement("p");
+    errEl.className = "error-text";
+
+    box.appendChild(
+      makeField("Codice a 6 caratteri", "text", "", null, "Es. SER482", (v) => {
+        code = v;
+        errEl.textContent = "";
+      })
+    );
+    box.appendChild(errEl);
+
+    const actions = document.createElement("div");
+    actions.className = "modal-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.textContent = "Annulla";
+    cancelBtn.addEventListener("click", closeModal);
+
+    const okBtn = document.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "primary-action";
+    okBtn.textContent = "Unisciti";
+    okBtn.addEventListener("click", async () => {
+      okBtn.disabled = true;
+      const res = await window.GroupsSync.joinGroupByCode(code);
+      if (!res.ok) {
+        okBtn.disabled = false;
+        errEl.textContent = res.error;
+        return;
+      }
+      closeModal();
+      renderGroupsView();
+    });
+
+    actions.append(cancelBtn, okBtn);
+    box.appendChild(actions);
+  });
+}
+
+// -- 5. PROFILO & INFO --
 function renderProfileView() {
   viewContainer.innerHTML = "";
   const card = document.createElement("div");

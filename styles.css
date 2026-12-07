@@ -33,7 +33,7 @@ body {
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .tab {
@@ -41,8 +41,8 @@ body {
   color: #9ca3af;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 10px 6px;
-  font-size: 0.9rem;
+  padding: 10px 4px;
+  font-size: 0.8rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -377,3 +377,37 @@ body {
   gap: 10px;
   font-size: 0.9rem;
 }
+
+.groups-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.group-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.member-stat-row {
+  border-top: 1px solid #2a3140;
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.member-stat-row:first-of-type {
+  border-top: none;
+  padding-top: 2px;
+}
+```[cite: 29]
